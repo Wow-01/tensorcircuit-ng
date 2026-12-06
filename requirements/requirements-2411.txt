@@ -86,7 +86,7 @@ matplotlib-inline==0.1.7
 mccabe==0.7.0
 mdit-py-plugins==0.4.2
 mdurl==0.1.2
-mistune==3.0.2
+mistune==3.3.4
 mitiq==0.41.0
 ml-dtypes==0.4.1
 mpmath==1.3.0
