@@ -8,7 +8,7 @@ from functools import partial
 import logging
 from typing import Any, Callable, Dict, Optional, Tuple, List, Sequence, Union
 import pickle
-import uuid
+import stat
 import time
 import os
 
@@ -560,7 +560,7 @@ def broadcast_py_object(obj: Any, shared_dir: Optional[str] = None) -> Any:
                 This object should exist on process 0 and can be None on others.
     :type obj: Any
     :param shared_dir: Directory path for shared file system broadcast fallback.
-                       If None, uses current directory. Only used in fallback mode.
+                       Must be a private, job-specific directory to enable fallback.
     :type shared_dir: Optional[str], optional
     :return: The broadcasted object, now present on all processes.
     :rtype: Any
@@ -587,6 +587,10 @@ def broadcast_py_object(obj: Any, shared_dir: Optional[str] = None) -> Any:
                 border,
             )
 
+        if shared_dir is None:
+            raise RuntimeError(
+                "The filesystem fallback requires a private job directory."
+            ) from e
         return broadcast_py_object_fs(obj, shared_dir)
 
 
@@ -655,109 +659,87 @@ def broadcast_py_object_fs(
     obj: Any, shared_dir: Optional[str] = None, timeout_seconds: int = 300
 ) -> Any:
     """
-    Broadcast a picklable Python object from process 0 to all other processes
-    using a shared file system approach.
+    Broadcast an object among trusted JAX processes over a shared filesystem.
 
-    This is a fallback method when gRPC-based broadcast fails. It uses UUID-based
-    file communication to share objects between processes through a shared file system.
-
-    :param obj: The Python object to broadcast. Must be picklable.
-                Should exist on process 0, can be None on others.
-    :type obj: Any
-    :param shared_dir: Directory path for shared file system communication.
-                       If None, uses current directory.
-    :type shared_dir: Optional[str], optional
-    :param timeout_seconds: Maximum time to wait for file operations before timing out.
-                            Defaults to 300 seconds.
-    :type timeout_seconds: int, optional
-    :return: The broadcasted object, now present on all processes.
-    :rtype: Any
+    Supply an existing directory that is unique to this job, owned by the
+    effective user on all hosts, and has mode 0700. Only trusted peers running
+    under that account may have access. Use a new directory if a job crashes.
     """
-    # to_avoid very subtle bugs for broadcast tree_data on A800 clusters
     import jax
     from jax.experimental import multihost_utils
 
     if shared_dir is None:
-        shared_dir = "."
-    if jax.process_index() == 0:
-        os.makedirs(shared_dir, exist_ok=True)
+        raise ValueError("An existing private, job-specific shared_dir is required.")
+    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW"):
+        raise RuntimeError("This platform cannot verify private broadcast directories.")
+    if not np.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be finite and positive.")
 
-    id_comm_path = os.path.join(shared_dir, f".broadcast_temp_12318")
-    transfer_id = ""
-
-    if jax.process_index() == 0:
-        transfer_id = str(uuid.uuid4())
-        with open(id_comm_path, "w") as f:
-            f.write(transfer_id)
-
-    multihost_utils.sync_global_devices("fs_broadcast_id_written")
-
-    if jax.process_index() != 0:
-        start_time = time.time()
-        while not os.path.exists(id_comm_path):
-            time.sleep(0.1)
-            if time.time() - start_time > timeout_seconds:
-                raise TimeoutError(
-                    f"Process {jax.process_index()} timed out waiting for ID file: {id_comm_path}"
-                )
-        with open(id_comm_path, "r") as f:
-            transfer_id = f.read()
-
-    multihost_utils.sync_global_devices("fs_broadcast_id_read")
-    if jax.process_index() == 0:
-        try:
-            os.remove(id_comm_path)
-        except OSError:
-            pass  # 如果文件已被其他进程快速清理，忽略错误
-
-    # 定义本次传输使用的数据文件和标志文件路径
-    data_path = os.path.join(shared_dir, f"{transfer_id}.data")
-    done_path = os.path.join(shared_dir, f"{transfer_id}.done")
-
-    result_obj = None
-
-    if jax.process_index() == 0:
-        if obj is None:
-            raise ValueError("None cannot be broadcasted.")
-
-        pickled_data = pickle.dumps(obj)
-        logger.info(
-            f"[Process 0] Writing {len(pickled_data) / 1024**2:.3f} MB to {data_path}"
-        )
-        with open(data_path, "wb") as f:
-            f.write(pickled_data)
-
-        with open(done_path, "w") as f:
-            pass
-        logger.info(f"[Process 0] Write complete.")
-        result_obj = obj
-    else:
-        start_time = time.time()
-        while not os.path.exists(done_path):
-            time.sleep(0.1)
-            if time.time() - start_time > timeout_seconds:
-                raise TimeoutError(
-                    f"Process {jax.process_index()} timed out waiting for done file: {done_path}"
-                )
-
-        with open(data_path, "rb") as f:
-            pickled_data = f.read()
-
-        result_obj = pickle.loads(pickled_data)
-        logger.info(f"[Process {jax.process_index()}] Object successfully loaded.")
-
-    multihost_utils.sync_global_devices("fs_broadcast_read_complete")
-
-    if jax.process_index() == 0:
-        try:
-            os.remove(data_path)
-            os.remove(done_path)
-        except OSError as e:
-            logger.info(
-                f"[Process 0]: Failed to clean up temporary files: {e}",
+    directory_fd = os.open(shared_dir, os.O_DIRECTORY | os.O_NOFOLLOW)
+    temporary = ".tc-broadcast-writing"
+    ready = ".tc-broadcast-ready"
+    written = False
+    linked = False
+    sender = jax.process_index() == 0
+    try:
+        directory = os.fstat(directory_fd)
+        if directory.st_uid != os.geteuid() or stat.S_IMODE(directory.st_mode) != 0o700:
+            raise PermissionError(
+                "Broadcast directory must be owned by this user and have mode 0700."
             )
-
-    return result_obj
+        if sender:
+            if obj is None:
+                raise ValueError("Process 0 must supply the object to broadcast.")
+            fd = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=directory_fd,
+            )
+            written = True
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                pickle.dump(obj, stream)
+            os.link(temporary, ready, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+            linked = True
+            result = obj
+        else:
+            deadline = time.monotonic() + timeout_seconds
+            while True:
+                try:
+                    fd = os.open(
+                        ready,
+                        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        dir_fd=directory_fd,
+                    )
+                    break
+                except FileNotFoundError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            "Timed out waiting for the filesystem broadcast."
+                        ) from None
+                    time.sleep(0.1)
+            with os.fdopen(fd, "rb") as stream:
+                payload = os.fstat(stream.fileno())
+                if (
+                    not stat.S_ISREG(payload.st_mode)
+                    or payload.st_uid != os.geteuid()
+                    or stat.S_IMODE(payload.st_mode) != 0o600
+                ):
+                    raise PermissionError(
+                        "Invalid owner or permissions on broadcast payload."
+                    )
+                result = pickle.load(stream)
+        multihost_utils.sync_global_devices("fs_broadcast_read_complete")
+        return result
+    finally:
+        try:
+            if linked:
+                os.unlink(ready, dir_fd=directory_fd)
+            if written:
+                os.unlink(temporary, dir_fd=directory_fd)
+        finally:
+            os.close(directory_fd)
 
 
 class DistributedContractor:
@@ -786,6 +768,7 @@ class DistributedContractor:
     :type devices: Optional[List[Any]], optional
     :param mesh: Mesh object to use for distributed computation. If None, uses all available devices
     :type mesh: Optional[Any], optional
+    :param shared_dir: Optional private, job-specific directory for filesystem broadcast fallback.
     """
 
     def __init__(
@@ -796,6 +779,8 @@ class DistributedContractor:
         devices: Optional[List[Any]] = None,  # backward compatibility
         mesh: Optional[Any] = None,
         tree_data: Optional[Dict[str, Any]] = None,
+        *,
+        shared_dir: Optional[str] = None,
     ) -> None:
         global jaxlib
         global ctg
@@ -856,7 +841,7 @@ class DistributedContractor:
                 logger.info(
                     f"Process {jaxlib.process_index()}: Synchronizing contraction path..."
                 )
-                tree_data = broadcast_py_object(tree_data)
+                tree_data = broadcast_py_object(tree_data, shared_dir=shared_dir)
                 jaxlib.experimental.multihost_utils.sync_global_devices("tree_after")
         else:
             logger.info("Using pre-computed contraction path.")
@@ -980,6 +965,7 @@ class DistributedContractor:
         mesh: Optional[Any] = None,
         params: Any = None,
     ) -> "DistributedContractor":
+        """Restore a contractor from a pickle written by a trusted source."""
         with open(filepath, "rb") as f:
             tree_data = pickle.load(f)
 

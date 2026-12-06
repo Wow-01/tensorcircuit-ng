@@ -1,31 +1,5 @@
-Run the following command to build the docker for tensorcircuit at parent path:
+# Container environments
 
-```bash
-sudo docker build . -f docker/Dockerfile -t tensorcircuit
-```
+Use a maintained Python 3.12+ container image and install TensorCircuit-NG with the backend required by your application. For GPU workloads, select a current image supported by that backend and follow its CUDA installation guide.
 
-Since v0.10 we introduce new docker env based on ubuntu20.04+cuda11.7+py3.10 (+ pip installed tensorcircuit package), build the new docker use
-
-```bash
-sudo docker build . -f docker/Dockerfile_v2 -t tensorcircuit
-```
-
-One can also pull the [official image](https://hub.docker.com/repository/docker/tensorcircuit/tensorcircuit) from DockerHub as
-
-```bash
-sudo docker pull tensorcircuit/tensorcircuit
-```
-
-Run the docker container by the following command:
-
-```bash
-sudo docker run -it --network host --gpus all tensorcircuit
-
-# if one also wants to mount local source code, also add args `-v "$(pwd)":/root`
-
-# using tensorcircuit/tensorcircuit:latest to run the prebuild docker image from dockerhub
-```
-
-`export CUDA_VISIBLE_DEVICES=-1` if you want to test only on CPU.
-
-Note: we don't provide latest docker images for tensorcircuit-ng, instead any docker image with GPU supported JAX is okay to use, just `pip install tensorcircuit-ng` in it.
+The CUDA 11 Docker recipes and the old benchmark dependency snapshots contained end-of-life packages and have been retired. Their original contents remain available in the Git history for reproducing historical results. Use the supported dependency manifests in `requirements/` for new environments.

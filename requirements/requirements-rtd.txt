@@ -16,5 +16,5 @@ furo
 sphinx-copybutton
 nbsphinx
 myst-parser
-urllib3==1.26.15
+urllib3>=2.8,<3
 sphinx-design

@@ -535,6 +535,20 @@ def test_broadcast_py_object_single_process(jaxb):
     assert res == obj
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="Requires POSIX filesystem ownership and permissions"
+)
+def test_broadcast_fs_uses_private_job_directory(jaxb, tmp_path):
+    obj = {"shape": [2, 2]}
+    tmp_path.chmod(0o700)
+    assert experimental.broadcast_py_object_fs(obj, str(tmp_path)) == obj
+    assert not list(tmp_path.iterdir())
+
+    tmp_path.chmod(0o755)
+    with pytest.raises(PermissionError, match="mode 0700"):
+        experimental.broadcast_py_object_fs(obj, str(tmp_path))
+
+
 @pytest.mark.parametrize("backend", [lf("jaxb")])
 def test_jax_jitted_function_save_load_v2(backend, tmp_path):
     K = tc.backend

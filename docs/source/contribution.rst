@@ -291,19 +291,6 @@ For a manual PyPI upload, build from the release commit and upload the wheel and
     twine upload dist/tensorcircuit_ng-${VERSION}-py3-none-any.whl dist/tensorcircuit_ng-${VERSION}.tar.gz
 
 
-DockerHub Release
-~~~~~~~~~~~~~~~~~
-
-Make sure the DockerHub account is logged in via ``docker login``.
-
-.. code-block:: bash
-
-    sudo docker build . -f docker/Dockerfile -t tensorcircuit
-    sudo docker tag tensorcircuit:latest tensorcircuit/tensorcircuit:0.x.y
-    sudo docker push tensorcircuit/tensorcircuit:0.x.y
-    sudo docker tag tensorcircuit:latest tensorcircuit/tensorcircuit:latest
-    sudo docker push tensorcircuit/tensorcircuit:latest
-
 Binder Release
 ~~~~~~~~~~~~~~
 
