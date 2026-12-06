@@ -1,6 +1,6 @@
 torch>2.0 # 2.0.1
 jax[cuda11_pip]==0.4.7
-tensorflow==2.11
+tensorflow==2.12.1
 # tf 2.12 can make torch 2 hangs with runtime error
 # check with hybrid_gpu_pipeline.py example
 cupy-cuda11x==12.0.0
