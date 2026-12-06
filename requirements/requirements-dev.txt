@@ -6,7 +6,7 @@ pytest-xdist
 black[jupyter]
 sphinx>=4.0
 pytest-lazy-fixture
-pylint==3.2.6
+pylint==4.0.9
 furo
 sphinx-copybutton
 nbsphinx
