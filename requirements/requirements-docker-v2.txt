@@ -35,7 +35,7 @@ pytest-cov
 pytest-benchmark
 pytest-xdist
 pytest-lazy-fixture
-black==23.3.0
+black==26.10.1
 sphinx>=4.0
 sphinx-intl
 sphinx-copybutton
