@@ -1,5 +1,5 @@
 name: ci
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 jobs:
   tests:
     runs-on: ${{ matrix.os }}
@@ -39,7 +39,7 @@ jobs:
         run: |
           pytest --cov=tensorcircuit --cov-report=xml -svv --benchmark-skip
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-22.04'
+        if: github.repository == 'tensorcircuit/tensorcircuit-ng' && matrix.os == 'ubuntu-22.04'
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
         with:
           verbose: true
